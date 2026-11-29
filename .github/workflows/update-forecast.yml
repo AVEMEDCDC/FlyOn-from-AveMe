@@ -1,0 +1,69 @@
+name: Оновлення прогнозу
+
+# Кожні 3 години бере свіжий прогноз, оцінює його за ТТХ літаків і публікує сайт на GitHub Pages.
+# Розклад за UTC. Частіше, ніж потрібно (кожні 6 год), бо GitHub інколи пропускає заплановані запуски.
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:        # ручний запуск: вкладка Actions -> Run workflow
+  push:
+    branches: [main, master]  # перепублікація після змін у конфігах чи коді
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Перевірка налаштувань
+        env:
+          LOCATIONS_JSON: ${{ secrets.LOCATIONS_JSON }}
+        run: |
+          if [ -z "$LOCATIONS_JSON" ]; then
+            echo "Не задано secret LOCATIONS_JSON (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+
+      - name: Перевірка логіки та конфігів
+        run: python -m unittest discover -s tests -v
+
+      - name: Отримати прогноз (Open-Meteo)
+        env:
+          LOCATIONS_JSON: ${{ secrets.LOCATIONS_JSON }}
+        run: |
+          mkdir -p _site/data
+          python scripts/fetch_forecast.py --output _site/data/forecast.json
+
+      - name: Оцінити за ТТХ літаків
+        run: python scripts/evaluate.py --forecast _site/data/forecast.json --output _site/data/assessment.json
+
+      - name: Зібрати сайт
+        run: cp index.html style.css app.js _site/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
