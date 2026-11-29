@@ -9,12 +9,16 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="main-screen">
   <header class="top">
     <div>
       <h1>FlyOn</h1>
       <p class="sub">Погода для польотів</p>
     </div>
-    <p id="updated" class="updated"></p>
+    <div class="top-side">
+      <button type="button" id="calc-open" class="calc-open" disabled>Калькулятор</button>
+      <p id="updated" class="updated"></p>
+    </div>
   </header>
 
   <div id="stale" class="banner" hidden></div>
@@ -51,6 +55,43 @@
       (похибка близько ±100 м і більше), а точність вітру на висотах падає з відстанню у часі.
       Рішення про виліт ухвалює оператор.</p>
   </footer>
+  </div>
+
+  <div id="calc-screen" class="calc" hidden>
+    <button type="button" id="calc-back" class="back">← До прогнозу</button>
+    <h2>Калькулятор часу польоту</h2>
+    <p id="calc-updated" class="updated"></p>
+    <div id="calc-stale" class="banner" hidden></div>
+
+    <section class="card fields" aria-label="Параметри відрізка">
+      <label class="field wide"><span>Точка старту</span><select id="c-loc"></select></label>
+      <label class="field wide"><span>Час початку відрізка</span><select id="c-time"></select></label>
+      <label class="field"><span>Висота, м (100–3000)</span><input id="c-alt" type="text" inputmode="numeric" autocomplete="off"></label>
+      <label class="field"><span>Швидкість літака (істинна)</span><select id="c-speed"></select></label>
+      <label class="field"><span>Відстань, км</span><input id="c-dist" type="text" inputmode="decimal" autocomplete="off" placeholder="наприклад, 25"></label>
+      <label class="field"><span>Курс, 0–360° (куди летимо)</span><input id="c-course" type="text" inputmode="decimal" autocomplete="off" placeholder="наприклад, 240"><small id="c-course-hint"></small></label>
+      <button type="button" id="c-round" class="toggle" aria-pressed="false">Туди-назад</button>
+    </section>
+
+    <section class="card" aria-label="Вітер на висоті">
+      <div class="detail-head"><h3>Вітер на висоті</h3><span id="c-manual" class="tag" hidden>змінено вручну</span></div>
+      <div class="fields">
+        <label class="field"><span>Швидкість, м/с</span><input id="c-wspd" type="text" inputmode="decimal" autocomplete="off"></label>
+        <label class="field"><span>Звідки дме, °</span><input id="c-wdir" type="text" inputmode="decimal" autocomplete="off"><small id="c-wdir-hint"></small></label>
+      </div>
+      <p id="c-wind-note" class="none"></p>
+      <button type="button" id="c-reset" class="back" hidden>Повернути прогноз</button>
+    </section>
+
+    <div id="c-result" aria-live="polite"></div>
+
+    <footer>
+      <p>Калькулятор рахує лише час і <b>не оцінює, чи придатна погода для польоту</b>. Набір висоти та зниження не враховані.
+        Вітер береться для точки старту на годину початку відрізка і вважається однаковим на всьому шляху, включно зі зворотним.
+        Курс відлічується від істинної (географічної) півночі, не від магнітної. Курс — це лінія шляху над землею;
+        «курс носа» вже включає поправку на вітер. Швидкість літака вважається істинною.</p>
+    </footer>
+  </div>
 
   <script src="app.js"></script>
 </body>

@@ -150,6 +150,36 @@ table.hours td.why { white-space: normal; min-width: 220px; font-size: 13px; col
 .empty { color: var(--muted); }
 footer { color: var(--muted); font-size: 12.5px; margin-top: 18px; }
 
+/* калькулятор */
+[hidden] { display: none !important; }
+.top-side { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.calc-open { background: var(--accent); border: 1px solid var(--accent); color: #fff; border-radius: 999px; padding: 8px 18px; min-height: 42px; font-weight: 600; }
+.calc-open:disabled { opacity: 0.5; cursor: default; }
+@media (prefers-color-scheme: dark) { .calc-open, .toggle[aria-pressed="true"] { color: #0d1420 !important; } }
+.calc { max-width: 620px; margin-inline: auto; }
+.calc h2 { margin-bottom: 4px; }
+.calc .updated { margin-bottom: 10px; }
+.calc .back { min-height: 42px; }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 10px; align-items: start; }
+.field { display: grid; gap: 4px; min-width: 0; }
+.field.wide { grid-column: 1 / -1; }
+.field span { color: var(--muted); font-size: 13px; }
+.field small { color: var(--muted); font-size: 12px; }
+.field input, .field select { font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; min-height: 44px; padding: 8px 10px; width: 100%; min-width: 0; }
+.toggle { grid-column: 1 / -1; min-height: 46px; border: 2px solid var(--accent); background: transparent; border-radius: 10px; font-weight: 600; }
+.toggle[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.toggle[aria-pressed="true"]::before { content: "✓ "; }
+.calc .card .back { margin: 10px 0 0; }
+.leg { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
+.leg-head, .total { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; }
+.leg-head strong { font-size: 22px; }
+.leg p { margin: 4px 0 0; }
+.leg .facts { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); margin-bottom: 0; }
+.leg.bad strong, .total.bad strong { color: var(--r); }
+.slow { color: var(--muted); font-size: 13px; }
+.total { border: 2px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
+.total strong { font-size: 26px; }
+
 @media (max-width: 640px) {
   body { padding: 12px; }
   .strip { grid-template-columns: repeat(12, 1fr); }
@@ -159,4 +189,5 @@ footer { color: var(--muted); font-size: 12.5px; margin-top: 18px; }
   th, td { padding: 6px 4px; }
   .weekrow { grid-template-columns: 1fr; }
   .weekrow .wtxt { grid-column: 1; }
+  .top-side { width: 100%; justify-content: space-between; }
 }

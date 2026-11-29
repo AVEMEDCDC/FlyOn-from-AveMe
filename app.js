@@ -38,10 +38,10 @@
   const dayName = (d) => WEEKDAYS[new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10))).getUTCDay()];
   const todayDate = () => NOW.slice(0, 10);
 
-  function nowKey() {
+  function nowKey(ms = Date.now()) {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
-    }).formatToParts(new Date());
+    }).formatToParts(new Date(ms));
     const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
     return `${p.year}-${p.month}-${p.day}T${p.hour}:00`;
   }
@@ -350,6 +350,7 @@
 
   function writeHash() {
     const p = new URLSearchParams({ a: state.aircraft, l: state.loc, t: state.tab === 'day' ? 'week' : state.tab });
+    if (location.hash === '#calc') return; // відкритий калькулятор
     try { history.replaceState(null, '', '#' + p.toString()); } catch (e) { /* ігноруємо */ }
   }
 
@@ -365,6 +366,249 @@
     render();
   });
 
+  /* ---------- калькулятор часу польоту ---------- */
+  const SPEED_MIN = 16;
+  const SPEED_MAX = 30;
+  const SPEED_DEFAULT = 18;
+  const ALT_MIN = 100;
+  const ALT_MAX = 3000;
+  const SPEED_KEY = 'flyon.calc.speed';
+  const COMPASS = ['північ', 'північ-північний схід', 'північний схід', 'схід-північний схід', 'схід',
+    'схід-південний схід', 'південний схід', 'південь-південний схід', 'південь', 'південь-південний захід',
+    'південний захід', 'захід-південний захід', 'захід', 'захід-північний захід', 'північний захід',
+    'північ-північний захід'];
+  const calc = { loc: null, offset: 0, round: false, manual: false, ready: false, pushed: false };
+
+  const norm = (deg) => ((deg % 360) + 360) % 360;
+  const compass = (deg) => COMPASS[Math.round(norm(deg) / 22.5) % 16];
+  const deg3 = (deg) => String(Math.round(norm(deg)) % 360).padStart(3, '0') + '°';
+
+  function readNumber(id) {
+    const s = $(id).value.trim().replace(',', '.');
+    return /^\d+(\.\d*)?$|^\.\d+$/.test(s) ? Number(s) : null;
+  }
+
+  /* Вітер на довільній висоті: швидкість лінійно, напрямок через складові вектора
+     (так само, як у scripts/fetch_forecast.py). */
+  function windAt(hour, heights, alt) {
+    let lo = null;
+    let hi = null;
+    for (const h of heights) {
+      if (h <= alt) lo = h;
+      if (h >= alt && hi === null) hi = h;
+    }
+    if (lo === null || hi === null) return null;
+    const point = (h) => {
+      const s = hour.wind_ms[String(h)];
+      const d = hour.wind_dir[String(h)];
+      return s === null || s === undefined || ((d === null || d === undefined) && s !== 0) ? null : { s, d };
+    };
+    const a = point(lo);
+    const b = point(hi);
+    if (!a || !b) return null;
+    if (lo === hi) return { speed: a.s, dir: a.d, lo, hi, turn: 0 };
+    const k = (alt - lo) / (hi - lo);
+    const uv = (p) => {
+      const r = ((p.d || 0) * Math.PI) / 180;
+      return [-p.s * Math.sin(r), -p.s * Math.cos(r)];
+    };
+    const [ua, va] = uv(a);
+    const [ub, vb] = uv(b);
+    const u = ua + (ub - ua) * k;
+    const v = va + (vb - va) * k;
+    const speed = a.s + (b.s - a.s) * k;
+    const dir = Math.hypot(u, v) < 1e-9 ? null : norm((Math.atan2(-u, -v) * 180) / Math.PI);
+    const turn = a.s && b.s ? Math.abs(norm(a.d - b.d + 180) - 180) : 0;
+    return { speed, dir, lo, hi, turn };
+  }
+
+  /* Навігаційний трикутник швидкостей. windFrom — звідки дме вітер.
+     wca > 0: ніс треба довернути праворуч від лінії шляху. */
+  function solveLeg(airspeed, course, windSpeed, windFrom, distKm) {
+    const rel = ((windFrom - course) * Math.PI) / 180;
+    const cross = windSpeed * Math.sin(rel);
+    const head = windSpeed * Math.cos(rel);
+    if (Math.abs(cross) > airspeed) return { ok: false, why: 'боковий вітер сильніший за швидкість літака, лінію шляху не втримати' };
+    const gs = Math.sqrt(airspeed * airspeed - cross * cross) - head;
+    if (gs <= 0.05) return { ok: false, why: 'проти такого вітру літак не рухається вперед' };
+    const wca = (Math.asin(cross / airspeed) * 180) / Math.PI;
+    return { ok: true, gs, wca, heading: norm(course + wca), minutes: (distKm * 1000) / gs / 60 };
+  }
+
+  function duration(totalMin) {
+    if (totalMin < 1) return 'менше 1 хв';
+    const m = Math.round(totalMin);
+    return m < 60 ? `${m} хв` : `${Math.floor(m / 60)} год ${String(m % 60).padStart(2, '0')} хв`;
+  }
+
+  function wcaText(wca) {
+    const a = Math.round(Math.abs(wca));
+    return a === 0 ? 'не потрібна' : `${a}° ${wca > 0 ? 'праворуч' : 'ліворуч'}`;
+  }
+
+  /* Година прогнозу «зараз + N год» (через реальний час, щоб коректно переходити на літній/зимовий час). */
+  const calcHourKey = () => nowKey(Date.now() + calc.offset * 3600000);
+
+  function calcTimeOptions() {
+    $('#c-time').innerHTML = [0, 1, 2, 3, 4].map((n) => {
+      const t = nowKey(Date.now() + n * 3600000);
+      const when = (t.slice(0, 10) === todayDate() ? '' : `${shortDate(t)} `) + t.slice(11, 16);
+      return `<option value="${n}">${n ? `+${n} год` : 'Зараз'} — прогноз на ${when}</option>`;
+    }).join('');
+    $('#c-time').value = String(calc.offset);
+  }
+
+  function fillWind() {
+    if (calc.manual) return;
+    const alt = readNumber('#c-alt');
+    const hour = rawIdx[calc.loc] && rawIdx[calc.loc][calcHourKey()];
+    let w = null;
+    let note = '';
+    if (alt === null || alt < ALT_MIN || alt > ALT_MAX) {
+      note = `Вкажіть висоту від ${ALT_MIN} до ${ALT_MAX} м.`;
+    } else if (!hour) {
+      note = 'На цю годину прогнозу немає. Можна ввести вітер вручну.';
+    } else {
+      w = windAt(hour, F.heights_m_agl, alt);
+      if (!w) {
+        note = 'Для цієї висоти в прогнозі немає даних. Можна ввести вітер вручну.';
+      } else if (w.lo === w.hi) {
+        note = `З прогнозу, рівень ${w.lo} м.`;
+      } else {
+        note = `З прогнозу, наближено між рівнями ${w.lo} і ${w.hi} м.`
+          + (w.turn > 90 ? ' Увага: між цими рівнями напрямок вітру різко змінюється, тому наближення ненадійне.' : '');
+      }
+    }
+    $('#c-wspd').value = w ? num(w.speed) : '';
+    $('#c-wdir').value = w && w.dir !== null ? String(Math.round(w.dir) % 360) : '';
+    $('#c-wind-note').textContent = note;
+  }
+
+  function legHtml(title, course, leg) {
+    if (!leg.ok) {
+      return `<div class="leg bad"><div class="leg-head"><b>${title} · курс ${deg3(course)}</b><strong>Недосяжно</strong></div><p>${esc(leg.why)}.</p></div>`;
+    }
+    const slow = leg.gs < 5 ? '<p class="slow">Дуже мала шляхова швидкість: невелика зміна вітру сильно змінить час.</p>' : '';
+    return `<div class="leg"><div class="leg-head"><b>${title} · курс ${deg3(course)}</b><strong>${duration(leg.minutes)}</strong></div>`
+      + `<div class="facts">${factCell('Шляхова швидкість', `${num(leg.gs)} м/с (${Math.round(leg.gs * 3.6)} км/год)`)}`
+      + `${factCell('Поправка на вітер', wcaText(leg.wca))}${factCell('Курс носа', deg3(leg.heading))}</div>${slow}</div>`;
+  }
+
+  function calcResult() {
+    const alt = readNumber('#c-alt');
+    const dist = readNumber('#c-dist');
+    const course = readNumber('#c-course');
+    const speed = Number($('#c-speed').value);
+    const ws = readNumber('#c-wspd');
+    let wd = readNumber('#c-wdir');
+    const courseOk = course !== null && course <= 360;
+    $('#c-course-hint').textContent = courseOk ? `на ${compass(course)}; назад ${deg3(course + 180)}` : '';
+    $('#c-wdir-hint').textContent = wd !== null && wd <= 360 && ws !== 0 ? `${compass(wd)} (звідки)` : '';
+    $('#c-manual').hidden = !calc.manual;
+    $('#c-reset').hidden = !calc.manual;
+
+    const need = [];
+    if (alt === null || alt < ALT_MIN || alt > ALT_MAX) need.push(`висоту ${ALT_MIN}–${ALT_MAX} м`);
+    if (dist === null || dist <= 0 || dist > 10000) need.push('відстань у км (більше 0)');
+    if (!courseOk) need.push('курс 0–360°');
+    if (ws === null || ws > 150) need.push('швидкість вітру');
+    if (ws === 0 && wd === null) wd = 0;
+    if (wd === null || wd > 360) need.push('напрямок вітру 0–360°');
+    if (need.length) {
+      $('#c-result').innerHTML = `<section class="card"><p class="none">Щоб побачити час, вкажіть: ${need.join(', ')}.</p></section>`;
+      return;
+    }
+
+    const out = solveLeg(speed, course, ws, wd, dist);
+    let html = legHtml('Туди', course, out);
+    if (calc.round) {
+      const back = solveLeg(speed, norm(course + 180), ws, wd, dist);
+      html += legHtml('Назад', course + 180, back);
+      const ok = out.ok && back.ok;
+      // Сума округлених хвилин, щоб збігалася з показаними відрізками.
+      const total = ok ? duration(Math.round(out.minutes) + Math.round(back.minutes)) : 'Недосяжно';
+      html += `<div class="total${ok ? '' : ' bad'}"><span>Разом туди-назад · ${num(dist * 2)} км</span><strong>${total}</strong></div>`;
+    }
+    const manual = calc.manual ? ' · вітер введено вручну' : '';
+    $('#c-result').innerHTML = `<section class="card"><h3>Результат</h3><p class="none">${num(dist)} км в один бік · ${alt} м · літак ${speed} м/с${manual}</p>${html}</section>`;
+  }
+
+  function calcRefresh() {
+    fillWind();
+    calcResult();
+  }
+
+  /* Зміна точки, часу чи висоти повертає вітер з прогнозу, щоб старі ручні дані не перейшли непомітно. */
+  function calcNewForecast() {
+    calc.manual = false;
+    calcRefresh();
+  }
+
+  function setupCalc() {
+    const points = A.locations.filter((l) => l.id !== 'area');
+    $('#c-loc').innerHTML = points.map((l) => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('');
+    calc.loc = points.some((l) => l.id === A.default_location) ? A.default_location : points[0].id;
+
+    const speeds = [];
+    for (let v = SPEED_MIN; v <= SPEED_MAX; v += 1) speeds.push(v);
+    $('#c-speed').innerHTML = speeds.map((v) => `<option value="${v}">${v} м/с</option>`).join('');
+    let saved = null;
+    try { saved = Number(localStorage.getItem(SPEED_KEY)); } catch (e) { /* ігноруємо */ }
+    $('#c-speed').value = String(speeds.includes(saved) ? saved : SPEED_DEFAULT);
+
+    $('#c-loc').addEventListener('change', () => { calc.loc = $('#c-loc').value; calcNewForecast(); });
+    $('#c-time').addEventListener('change', () => { calc.offset = Number($('#c-time').value); calcNewForecast(); });
+    $('#c-alt').addEventListener('input', calcNewForecast);
+    $('#c-speed').addEventListener('change', () => {
+      try { localStorage.setItem(SPEED_KEY, $('#c-speed').value); } catch (e) { /* ігноруємо */ }
+      calcResult();
+    });
+    $('#c-dist').addEventListener('input', calcResult);
+    $('#c-course').addEventListener('input', calcResult);
+    for (const id of ['#c-wspd', '#c-wdir']) {
+      $(id).addEventListener('input', () => {
+        calc.manual = true;
+        $('#c-wind-note').textContent = 'Вітер змінено вручну. Зміна точки, часу чи висоти поверне прогноз.';
+        calcResult();
+      });
+    }
+    $('#c-reset').addEventListener('click', calcNewForecast);
+    $('#c-round').addEventListener('click', () => {
+      calc.round = !calc.round;
+      $('#c-round').setAttribute('aria-pressed', String(calc.round));
+      calcResult();
+    });
+    $('#calc-open').addEventListener('click', () => {
+      // Точка, вибрана на головному екрані, переноситься в калькулятор.
+      if (state.loc !== 'area' && state.loc !== calc.loc) { calc.loc = state.loc; calc.manual = false; }
+      try { history.pushState(null, '', '#calc'); calc.pushed = true; } catch (e) { /* ігноруємо */ }
+      showScreen(true);
+    });
+    $('#calc-back').addEventListener('click', () => {
+      if (calc.pushed) { calc.pushed = false; history.back(); return; }
+      showScreen(false);
+      writeHash();
+    });
+    window.addEventListener('popstate', () => {
+      const open = location.hash === '#calc';
+      if (!open) calc.pushed = false;
+      showScreen(open);
+    });
+    calc.ready = true;
+    $('#calc-open').disabled = false;
+  }
+
+  function showScreen(isCalc) {
+    $('#main-screen').hidden = isCalc;
+    $('#calc-screen').hidden = !isCalc;
+    if (isCalc) {
+      $('#c-loc').value = calc.loc;
+      calcTimeOptions();
+      calcRefresh();
+    }
+    window.scrollTo(0, 0);
+  }
+
   /* ---------- запуск ---------- */
   function showUpdated() {
     const gen = Date.parse(A.forecast_generated_at);
@@ -372,6 +616,7 @@
       timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
     });
     $('#updated').textContent = `Прогноз оновлено: ${when} (Київ)`;
+    $('#calc-updated').textContent = `Прогноз оновлено: ${when} (Київ)`;
     const ageH = (Date.now() - gen) / 3600000;
     const stale = $('#stale');
     if (ageH > 12) {
@@ -380,6 +625,8 @@
     } else {
       stale.hidden = true;
     }
+    $('#calc-stale').hidden = stale.hidden;
+    $('#calc-stale').textContent = stale.textContent;
   }
 
   function init() {
@@ -389,11 +636,20 @@
     state.loc = A.default_location && A.locations.some((l) => l.id === A.default_location) ? A.default_location : A.locations[0].id;
     readHash();
     showUpdated();
+    const openCalc = location.hash === '#calc';
+    setupCalc();
     render();
-    setInterval(() => {
+    if (openCalc) showScreen(true);
+    const tick = () => {
       const n = nowKey();
-      if (n !== NOW) { NOW = n; showUpdated(); render(); }
-    }, 60000);
+      if (n === NOW) return;
+      NOW = n;
+      showUpdated();
+      render();
+      if (!$('#calc-screen').hidden) { calcTimeOptions(); calcRefresh(); }
+    };
+    setInterval(tick, 60000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
   }
 
   async function load() {
