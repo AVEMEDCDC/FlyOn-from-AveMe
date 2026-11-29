@@ -1,0 +1,9 @@
+{
+  "default": "centre",
+  "locations": [
+    { "id": "centre", "name": "Centre" },
+    { "id": "north-east", "name": "North-East" },
+    { "id": "east", "name": "East" },
+    { "id": "north", "name": "North" }
+  ]
+}
